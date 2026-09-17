@@ -1,5 +1,5 @@
 ### A Pluto.jl notebook ###
-# v0.20.21
+# v0.20.27
 
 using Markdown
 using InteractiveUtils
@@ -9,6 +9,15 @@ using NPZ
 
 # ╔═╡ 22a06f65-87e4-4b7b-9b9d-8c56a104b9d1
 using Plots
+
+# ╔═╡ f6f23d0d-7d57-4874-9677-681c45e4e491
+using FFTW #imports package for discreet fourier transform functions...
+
+# ╔═╡ 5f1e45b1-f568-40a7-83e7-f1457e9cd534
+using Printf
+
+# ╔═╡ 09ba988f-1716-46af-b19c-ed77d7045c64
+using Polynomials
 
 # ╔═╡ e30736fa-a0cd-11f1-985f-6fbed321b663
 md"""
@@ -48,15 +57,883 @@ time=range(start=0, stop=26.95, step=0.05)
 plot(time, waveform, title="Earthquake Recording",
 	 xlabel="Time (s)", ylabel="Amplitude", label=:none)
 
+# ╔═╡ 9b98817e-7b2d-48ae-85de-6418d27d36e3
+md"""
+## 2. Apply Fourier and Wavelet Transform
+* First, Fourier...
+
+"""
+
+# ╔═╡ 8429bafa-5693-42ad-ba3c-9099e246d926
+md"""
+I am treating the function kind of like a black box tool as I learn to understand it. Doing a Real-to-Complex Fast Fourier Transform. This is a 1D single- trace seismogram view. """
+
+# ╔═╡ 5c037904-9696-44de-8095-735f8ee9daba
+md"""
+### Now for the wavelet transform
+(Haar)"""
+
+
+# ╔═╡ 81e96b69-6372-4353-83be-0a5f6b93a463
+# 1. Here are the code blocks from Dr. Fomel's wavelet portion of his data analysis site to define the functions used to operate a wavelet transform. 
+
+# ╔═╡ 8256677e-23dc-4e21-ba14-121aa1653784
+function order_coefficients(c::Vector{T}, n::Int) where T <: Real
+    "put wavelet coefficients in the right order"
+    nc = length(c)
+    x = Array{T}(undef, n)
+    ic = 1
+    x[1] = c[1]
+    j = nc ÷ 2
+    while j >= 1                  
+        for i in 1:2j:nc-j
+            ic += 1
+            x[ic] = c[i+j]
+        end
+        if ic >= n
+            return x
+        end
+        j ÷= 2
+    end
+    return x
+end
+
+# ╔═╡ b7f3b638-b5f1-4f80-b29f-44917bd0cf9d
+function reorder_coefficients(x::Vector{T}, nc::Int) where T <: Real
+    "inverse transformation to order_coefficients"
+    n = length(x)
+    c = Array{T}(undef, nc)
+    ic = 1
+    c[1] = x[1]
+    j = nc ÷ 2
+    while j >= 1
+        for i in 1:2j:nc-j
+            if ic < n
+                ic += 1
+                c[i+j] = x[ic]
+            else
+                c[i+j] = zero(T)
+            end
+        end
+        j ÷= 2
+    end  
+    return c
+end
+
+# ╔═╡ b26cfdfa-6169-4e53-87f5-0a827d07767b
+clean_waveform = waveform[1:512]#we need to do this since the nearest power of two part of DWT
+
+# ╔═╡ 81545e58-8d80-4182-b22a-44a04a8d2703
+md"""
+## Now lets look at Seislet! 
+"""
+
+# ╔═╡ 064e2b0d-0501-468e-82f0-593371dc7d0d
+#I could either translate the lifting scheme, or call for python (via pycall) to get pylops, a package that has operators for the seislet transform. I am going to do both and compare those as well! They should yield the same result. 
+
+# ╔═╡ 84560d93-a84f-42e7-bebf-991390476871
+function order_coefficients(c::Vector, n::Int) 
+    "put wavelet coefficients in the right order"
+    nc = length(c)
+    x = Array{eltype(c)}(undef, n)
+    ic = 1
+    x[1] = c[1]
+    j = nc ÷ 2
+    while j >= 1                  
+        for i in 1:2j:nc-j
+            ic += 1
+            x[ic] = c[i+j]
+        end
+        if ic >= n
+            return x
+        end
+        j ÷= 2
+    end
+    return x
+end
+
+# ╔═╡ 9917bb59-756d-4ea2-8299-8db158bdd8fb
+function reorder_coefficients(x::Vector, nc::Int) 
+    "inverse transformation to order_coefficients"
+    n = length(x)
+    c = Array{eltype(x)}(undef, nc)
+    ic = 1
+    c[1] = x[1]
+    j = nc ÷ 2
+    while j >= 1
+        for i in 1:2j:nc-j
+            if ic < n
+                ic += 1
+                c[i+j] = x[ic]
+            else
+                c[i+j] = zero(eltype(x))
+            end
+        end
+        j ÷= 2
+    end  
+    return c
+end
+
+# ╔═╡ 97ed0e90-8246-45c1-b432-1ad6a2039d69
+function DWT(transform::Function, x::Vector{T}, 
+             inv::Bool=false) where T <: Real
+    n = length(x)
+	nt = nextpow(2, n) # the nearest power of two
+    if inv
+        t = reorder_coefficients(x, nt)
+    else
+        t = vcat(x, zeros(T, nt-n)) # pad with zeros
+    end
+    transform(t, inv)      
+    return inv ? t[1:n] : order_coefficients(t, n)
+end
+
+# ╔═╡ 6221a4a8-e824-4523-80af-eaafcc55fe0c
+function predict_forward(z::Vector{T}, t::T, i, j) where T <: Complex
+	t2 = t
+	for i2 in i:i+j-1
+		t2 *= z[i2]
+	end
+	return t2
+end
+
+# ╔═╡ 5262f4ad-0518-417f-b867-8a819f590efd
+function predict_backward(z::Vector{T}, t::T, i, j) where T <: Complex
+	t2 = t
+	for i2 in i+j-1:-1:i
+		t2 /= z[i2]
+	end
+	return t2
+end
+
+# ╔═╡ 5e21d3ba-57f9-41bc-ac1b-c63cc1a956df
+function seislet_haar!(x::Vector{T}, z::Vector{T}; 
+	                   inv::Bool=false) where T <: Complex
+    n = length(x) # Assume n is a power of 2
+    if inv
+        j = n ÷ 2
+        while j >= 1
+            for i in 1:2j:n-j
+                x[i] -= predict_backward(z, x[i+j], i, j)/2
+				x[i+j] += predict_forward(z, x[i], i,j)
+            end
+            j ÷= 2
+        end
+    else
+        j = 1
+        while j <= n ÷ 2
+            for i in 1:2j:n-j
+                x[i+j] -= predict_forward(z, x[i], i, j)
+                x[i] += predict_backward(z, x[i+j], i, j)/2
+            end
+            j *= 2
+        end
+    end
+end
+
+# ╔═╡ 321d88f9-2e07-4828-81be-7b531eea09ce
+function seislet(transform::Function, x::Vector{T}, z::Vector{T};
+                 inv::Bool=false) where T <: Complex
+    y = similar(x)
+    n = length(x)
+    # find the nearest power of two
+    nt = 1
+    while nt < n
+        nt *= 2
+    end
+    if inv
+        t = reorder_coefficients(x, nt)
+    else
+        t = vcat(x, zeros(T, nt-n)) # pad with zeros
+    end
+    transform(t, z; inv=inv)     
+    if inv
+        y = t[1:n] # truncate
+    else  
+        y = order_coefficients(t, n)
+    end   
+    return y
+end
+
+# ╔═╡ 32de5b7b-6640-4c0b-bf25-ca2b8738a88b
+#again we need to find the nearest power of two to the waveform length(n), which is 540, so we want a length of 512. We can call back to clean_waveform from earlier to get that same waveform for best comparison. 
+
+# ╔═╡ 5f5670a8-09b7-4b49-979f-9d7645a1983c
+sample_dt = .05
+
+# ╔═╡ ba79d814-b325-42b8-b960-404581806a5d
+
+function hilbert_analytic(x::Vector{Float64})
+	n = length(x)
+	X = fft(x)
+	h = zeros(Float64, n)
+	if n % 2 == 0
+		h[1] = 1
+		h[n÷2 + 1] = 1
+		h[2:n÷2] .= 2
+	else
+		h[1] = 1
+		h[2:(n+1)÷2] .= 2
+	end
+	return ifft(X .* h)
+end
+
+# ╔═╡ 888e3214-8795-4fd7-86d2-b78858884d24
+waveform_complex = hilbert_analytic(clean_waveform)
+
+# ╔═╡ 1f85431f-65b6-4c44-93c7-5643dacac900
+begin
+	nyquist_freq = 1/(2*sample_dt)
+	mp_n_candidates = 20
+	mp_freqs_hz = range(0.5, nyquist_freq - 0.5, length=mp_n_candidates)
+	mp_candidate_omegas = collect(2π .* mp_freqs_hz .* sample_dt)
+end
+
+# ╔═╡ 3d7b8cbc-cb84-4cd4-9051-2dadea0f4ff8
+function build_atom_dictionary(n::Int, ω0_list::Vector{Float64})
+	K = length(ω0_list)
+	atoms = Array{ComplexF64}(undef, n, K*n)
+	for (k, ω0_k) in enumerate(ω0_list)
+		z_k = fill(exp(-im*ω0_k), n)
+		for i in 1:n
+			e_i = zeros(ComplexF64, n)
+			e_i[i] = 1.0
+			atoms[:, (k-1)*n + i] = seislet(seislet_haar!, e_i, z_k; inv=true)
+		end
+	end
+	return atoms
+end
+
+# ╔═╡ 552807ab-4899-4922-ab6f-20bd57ea354a
+begin
+	using LinearAlgebra
+	mp_atoms = build_atom_dictionary(length(waveform_complex), mp_candidate_omegas)
+end
+
+# ╔═╡ de60ab92-66ef-4b5f-88d1-d70ff12a81ea
+begin
+	F_waveform= rfft(waveform)
+	
+	dt = 0.05
+	freqs = rfftfreq(length(waveform), 1/dt)
+end
+
+# ╔═╡ 054453dc-79e7-4a97-b2c5-45b3f58a57f5
+begin
+	# Plot the frequency magnitude spectrum
+	plot(freqs, abs.(F_waveform), label="Amplitude Spectrum", xlabel="Frequency (Hz)", ylabel="Amplitude")
+end
+
+# ╔═╡ 67e739c1-5af3-47c1-871a-406fae2d5d6a
+peak_f = freqs[findmax(abs.(F_waveform))[2]]
+
+# ╔═╡ cbd94944-8199-4d97-97e4-294d9e991c8e
+findmax(abs.(F_waveform))[2]
+
+# ╔═╡ 5c469637-4d29-4f17-9702-40416d2ce79a
+abs.(F_waveform)[1:10]*1e6
+
+# ╔═╡ f71e3ad8-c33a-449c-88c2-82cbc10d5c8a
+function haar!(x::Vector{T}, inv::Bool=false) where T <: Real
+    n = length(x) # Assume n is a power of 2
+    if inv
+        j = n ÷ 2
+        while j >= 1
+            for i in 1:2j:n-j
+                x[i] -= x[i+j]/2
+                x[i+j] += x[i]
+            end
+            j ÷= 2
+        end
+    else
+        j = 1
+        while j <= n ÷ 2
+            for i in 1:2j:n-j
+                x[i+j] -= x[i]
+                x[i] += x[i+j]/2
+            end
+            j *= 2
+        end
+    end
+end
+
+# ╔═╡ 88629cd2-c571-42dd-9777-78e479957161
+Haar(trace) = DWT(haar!, trace)
+
+# ╔═╡ 545f9bdf-1b45-4aef-8f48-c16c39b7d912
+earthquake_dwt = Haar(clean_waveform)
+
+# ╔═╡ 293ce04f-83b3-452f-b97e-bbe04820a510
+formatted_coefficients = [Printf.format(Printf.Format("%.8f"), val) for val in earthquake_dwt] #took it out of scientific notation to achieve easier visibility for comparisson
+
+# ╔═╡ c3026dd9-9bbc-4b89-845a-848b82d3b74e
+plot(earthquake_dwt, title="1D Haar Wavelet Transform of Earthquake", 
+     xlabel="Coefficient Index", ylabel="Amplitude", label=:none)
+
+# ╔═╡ 685f88ad-2b63-4aaf-9019-64c8620663d2
+function sparsity_metrics(coeffs)
+	e = abs.(coeffs).^2
+	top1 = maximum(e) / sum(e)
+	sorted_e = sort(e, rev=true)
+	cum = cumsum(sorted_e) ./ sum(sorted_e)
+	n90 = findfirst(>=(0.9), cum)
+	return top1, n90
+end
+
+# ╔═╡ c1298416-24e2-408a-9915-574dbdd08bb1
+function dominant_freq(segment::Vector{Float64}, dt::Float64; min_freq=0.3)
+	Ns = length(segment)
+	spec = fft(segment)
+	mag = abs.(spec)
+	mag[1] = 0
+	freqs = (0:Ns-1) ./ (Ns*dt)
+	mag[freqs .< min_freq] .= 0
+	k0 = argmax(mag[1:Ns÷2])
+	return 2π * freqs[k0] * dt
+end
+
+# ╔═╡ 46f2880c-b050-499f-bcc3-460787950365
+ω0 = dominant_freq(clean_waveform, dt)
+
+# ╔═╡ 4abccb83-e1bb-4247-85b7-779df6c69c99
+z = fill(exp(-im*ω0), length(waveform_complex))
+
+# ╔═╡ 1a0a605e-0fe7-48f6-a06a-f7a3df3a211e
+dominant_omega0 = dominant_freq(clean_waveform, sample_dt)
+
+# ╔═╡ 7dc0b97a-e741-4d6b-9ea9-0f6e73834f5a
+seislet_z = fill(exp(-im*dominant_omega0), length(waveform_complex))
+
+# ╔═╡ 9773ab8d-2540-4163-98eb-e9f5c8a94f30
+earthquake_seislet_haar = seislet(seislet_haar!, waveform_complex, seislet_z; inv=false)
+
+# ╔═╡ 821365d2-953e-4d91-a54d-29893b081555
+plot(abs.(earthquake_seislet_haar), title="Seislet Transform (single frequency)", xlabel="Coefficient Index")
+
+# ╔═╡ c2639c51-5eaa-4c24-957c-9b38358c98bb
+begin
+	haar_top1, haar_n90 = sparsity_metrics(earthquake_dwt)
+	seislet_top1, seislet_n90 = sparsity_metrics(earthquake_seislet_haar)
+	println("haar:    top1=$(round(haar_top1,digits=4))  n90=$haar_n90")
+	println("seislet: top1=$(round(seislet_top1,digits=4))  n90=$seislet_n90")
+end
+
+# ╔═╡ 3164fb18-bdfa-43cc-8943-72e7162ba5c7
+function matching_pursuit(x::Vector{ComplexF64}, atoms::Matrix{ComplexF64}; max_atoms::Int=200, tol::Float64=0.1)
+	n_atoms = size(atoms, 2)
+	norms = [norm(atoms[:,j]) for j in 1:n_atoms]
+	residual = copy(x)
+	total_energy = sum(abs2, x)
+	selected = Vector{Tuple{Int,ComplexF64}}()
+	for _ in 1:max_atoms
+		corrs = [abs(dot(atoms[:,j], residual)) / norms[j] for j in 1:n_atoms]
+		best_j = argmax(corrs)
+		coeff = dot(atoms[:,best_j], residual) / (norms[best_j]^2)
+		residual -= coeff .* atoms[:,best_j]
+		push!(selected, (best_j, coeff))
+		if sum(abs2, residual) / total_energy < tol
+			break
+		end
+	end
+	return selected, residual
+end
+
+# ╔═╡ 0e6bc2f0-4aed-4939-9edb-a57e04a87c98
+begin
+	mp_selected, mp_residual = matching_pursuit(waveform_complex, mp_atoms; max_atoms=200, tol=0.1)
+	println("matching pursuit atoms used to reach 90% energy: ", length(mp_selected))
+	println("haar n90:              ", haar_n90)
+	println("single-freq seislet n90: ", seislet_n90)
+end
+
+# ╔═╡ 5697e167-4c99-45b2-8bf1-cd56e6bdb160
+mc_components_raw = earthquake["arr_0"][1:512, :]   # 512 time samples × 3 channels (likely Z/N/E)
+
+# ╔═╡ 28856517-823f-4c65-8c00-21388ddaf137
+function mc_hilbert_analytic(x::Vector{Float64})
+	n = length(x)
+	X = fft(x)
+	h = zeros(Float64, n)
+	if n % 2 == 0
+		h[1] = 1
+		h[n÷2 + 1] = 1
+		h[2:n÷2] .= 2
+	else
+		h[1] = 1
+		h[2:(n+1)÷2] .= 2
+	end
+	return ifft(X .* h)
+end
+
+# ╔═╡ 68fbb745-3de9-435b-8e58-e1b4bea96bfe
+mc_analytic_components = hcat([mc_hilbert_analytic(mc_components_raw[:,k]) for k in 1:3]...)
+
+# ╔═╡ 77ecacb7-e850-4134-8408-ffabeeaa5f48
+mc_local_dip = angle.(mc_analytic_components[:,2:3] .* conj.(mc_analytic_components[:,1:2]))
+# column 1: phase relating component 1 -> 2 at each time sample
+# column 2: phase relating component 2 -> 3 at each time sample
+
+# ╔═╡ 280457c4-0bcd-4219-9867-9cb85fd0fb30
+function mc_order_coefficients(c::Vector, n::Int)
+	"bounds-safe order_coefficients for non-power-of-2 target lengths"
+	nc = length(c)
+	x = Array{eltype(c)}(undef, n)
+	ic = 1
+	x[1] = c[1]
+	j = nc ÷ 2
+	while j >= 1
+		for i in 1:2j:nc-j
+			ic += 1
+			x[ic] = c[i+j]
+			if ic >= n
+				return x
+			end
+		end
+		j ÷= 2
+	end
+	return x
+end
+
+# ╔═╡ ce5949cf-f4e7-4c30-a730-8831507df664
+function mc_seislet(transform::Function, x::Vector{T}, z::Vector{T}; inv::Bool=false) where T <: Complex
+	n = length(x)
+	nt = 1
+	while nt < n
+		nt *= 2
+	end
+	if inv
+		t = reorder_coefficients(x, nt)
+	else
+		t = vcat(x, zeros(T, nt-n))
+	end
+	transform(t, z; inv=inv)
+	return inv ? t[1:n] : mc_order_coefficients(t, n)
+end
+
+# ╔═╡ 08842a6f-d74b-4e5f-95f2-46cc56e918f6
+begin
+	mc_n_time = size(mc_analytic_components, 1)
+	mc_seislet_result = Array{ComplexF64}(undef, mc_n_time, 3)
+	for t in 1:mc_n_time
+		x_t = ComplexF64[mc_analytic_components[t,1], mc_analytic_components[t,2], mc_analytic_components[t,3]]
+		z_t = ComplexF64[exp(-im*mc_local_dip[t,1]), exp(-im*mc_local_dip[t,2]), exp(-im*mc_local_dip[t,1]), 1.0]
+		mc_seislet_result[t, :] = mc_seislet(seislet_haar!, x_t, z_t; inv=false)
+	end
+end
+
+# ╔═╡ 38afd84e-8a4f-4883-9948-0449a06870f0
+begin
+	mc_energy = abs.(mc_seislet_result).^2
+	mc_top1_per_sample = maximum(mc_energy, dims=2) ./ sum(mc_energy, dims=2)
+	println("mean top-1 fraction across time samples (trace-domain seislet): ", sum(mc_top1_per_sample)/mc_n_time)
+end
+
+# ╔═╡ 6530d669-57c0-43d2-9eb7-4355bf5f4d9f
+md"""
+### New attempt at seislet transform
+"""
+
+# ╔═╡ 36541509-0702-478d-9b6b-c9eb680e3443
+begin
+    
+    """
+        predict_forward_2(z, t, i, j)
+    
+    Forward complex phase prediction filter along local frequency elements.
+    """
+    function predict_forward_2(z::Vector{T}, t::T, i, j) where T <: Complex
+        t2 = t
+        for i2 in i:i+j-1
+            t2 *= z[i2]
+        end
+        return t2
+    end
+    
+    """
+        predict_backward_2(z, t, i, j)
+    
+    Backward complex phase prediction filter.
+    """
+    function predict_backward_2(z::Vector{T}, t::T, i, j) where T <: Complex
+        t2 = t
+        for i2 in i+j-1:-1:i
+            t2 /= z[i2]
+        end
+        return t2
+    end
+    
+    """
+        seislet_haar!_2(x, z; inv=false)
+    
+    In-place 1-D Seislet transform using the lifting scheme and phase rotations `z`.
+    `x` contains the data vector, `z` contains the complex phase factors, 
+    and `inv` toggles between forward and inverse transforms.
+    """
+    function seislet_haar!_2(x::Vector{T}, z::Vector{T}; inv::Bool=false) where T <: Complex
+        n = length(x) # Assumes n is a power of 2
+        
+        if inv
+            j = n ÷ 2
+            while j >= 1
+                for i in 1:2j:n-j
+                    # Reconstruct odd components
+                    x[i+j:2:i+2j-1] .-= predict_forward(z, x[i:j], i, j) / 2
+                    # Reconstruct even components
+                    x[i:j] .+= predict_backward(z, x[i+j:2:i+2j-1], i, j) / 2
+                end
+                j ÷= 2
+            end
+        else
+            j = 1
+            while j <= n ÷ 2
+                for i in 1:2j:n-j
+                    # Predict even from odd and update even components
+                    x[i:j] .-= predict_backward(z, x[i+j:2:i+2j-1], i, j) / 2
+                    # Predict odd and compute residual odd components
+                    x[i+j:2:i+2j-1] .+= predict_forward(z, x[i:j], i, j) / 2
+                end
+                j *= 2
+            end
+        end
+        
+        return x
+    end
+end
+
+#functions just for reference
+
+# ╔═╡ eb96edc0-d723-4844-9f63-1cb94cbd9e3a
+begin
+	n = 512
+	t = range(0, 2π, length=n)
+	# Create a complex analytical signal or complex representation of your waveform
+	signal_2 = waveform_complex
+
+
+	
+	# Phase factors corresponding to your target local frequency (z = exp(i * omega))
+	omega = (peak_f*2pi*0.05) # tuning frequency
+	freq = fill(omega, n)
+	cfreq = cumsum(freq) 
+	csignal = exp.(im * cfreq)
+	z_2 = exp.(im * freq)
+end
+
+# ╔═╡ c60cf054-b80c-4bd8-8e93-6af965acc5df
+begin
+	# Make a working copy and transform in place
+	coefs_seislet_haar = copy(signal_2)
+	seislet_haar!(coefs_seislet_haar, z_2, inv=false)
+end
+
+# ╔═╡ b67bbc8f-f105-48c1-aaca-a505e2085fa7
+plot(abs.(coefs_seislet_haar))
+
+# ╔═╡ d1cf5ea2-d330-456d-8659-503f075d8bf9
+plot(real.(csignal))
+
+# ╔═╡ c88ee0db-fa60-4d04-8a2a-59fe96d7e1d6
+plot(real.(signal_2))
+
+# ╔═╡ 7fa751e0-ce6d-4648-97a1-6d5b7388f444
+begin
+	seislet_top1_2, seislet_n90_2 = sparsity_metrics(earthquake_seislet_haar)
+	println("seislet: top1=")
+end
+
+# ╔═╡ 56674e96-5abf-4528-8b94-71f7df1125f3
+coef(transform) = sort(abs.(vec(transform)), rev=true)
+
+# ╔═╡ b665d281-0b13-4c44-b340-42822f701c2d
+begin
+	coef1=coef(earthquake_dwt)
+	coef2=coef(coefs_seislet_haar)
+	coef3=coef(freqs)
+end
+
+# ╔═╡ 1f56b385-8a59-44a7-bada-5113fa690a79
+plot([coef1[1:512], coef2[1:512]], labels=["DWT" "Seislet"], 
+     linewidth=2, yscale=:log2, title="Decay of Coefficients")
+
+# ╔═╡ 67ead3a0-e758-454e-b8f5-1e3b3bc1effe
+#try variable frequency
+
+# ╔═╡ 1f63bd36-52ef-432f-807d-11211f7f6fa5
+md"""
+*** NEW SECTION:Estimating frequency components"""
+
+# ╔═╡ 2d754a80-22fc-41c1-ae78-ba230f4efbfe
+function causal_shifts1(inp, lag)
+	n1 = length(inp)
+	ns = length(lag)
+	T = eltype(inp)
+	shift = Array{T}(undef,n1,ns)
+	for is in 1:ns
+		s = lag[is]
+		for i1 in 1:n1
+			k1 = i1-s
+			if 1 <= k1 <= n1  
+				shift[i1,is] = inp[k1]
+			else 
+				shift[i1,is] = zero(T)
+			end
+		end
+	end
+	return shift
+end
+
+
+# ╔═╡ 1b3a5fe9-397b-4eef-9507-de6c708cce77
+shift = causal_shifts1(clean_waveform, 1:5);
+
+# ╔═╡ 7917fb82-c8e9-43fc-88d3-46548a5236dd
+md"""
+### Change later to 1:5
+"""
+
+# ╔═╡ d24f7bd3-54f2-4511-92d0-965b598f48ef
+size(shift)
+
+# ╔═╡ 8c62791a-c2ea-49c4-a19c-785a77abc8cb
+typeof(shift)
+
+# ╔═╡ f1636129-ab35-4078-a028-1d1308373eac
+shift_complex = mapslices(trace -> hilbert_analytic(trace), shift; dims=1);
+
+# ╔═╡ af815aa4-1004-49af-afbe-b226eba6cc2d
+function doubint!(x::Vector) 
+    "causal and anticausal integration in place"
+    n = length(x)  
+    for range in (1:n, n:-1:1)
+        t = zero(eltype(x))
+        for i in range
+            t += x[i]
+            x[i] = t
+        end
+    end
+end
+
+# ╔═╡ edbecc51-a939-4d9a-b96f-cfa6fa03cb41
+function fold(t::Vector, nb::Integer)
+    "reflecting boundary conditions for smoothing"
+    nt = length(t)
+    n = nt - 2*nb
+    # copy middle
+    x = t[1+nb:n+nb]
+    # reflections from the right side 
+    for j in nb+n:2*n:nt
+        for i in 1:min(n,nt-j); x[n+1-i] += t[j+i]; end
+        for i in 1:min(n,nt-j-n); x[i] += t[j+n+i]; end
+    end
+    # reflections from the left side
+    for j in nb+1:-2*n:1
+        for i in 1:min(n,j-1); x[i] += t[j-i]; end
+        for i in 1:min(n,j-1-n); x[n+1-i] += t[j-i-n]; end
+    end
+    return x
+end
+
+# ╔═╡ c92eb9b9-f518-4aed-a82d-a24830710b11
+function smooth(x::Vector, nb::Int) 
+    "smoothing by triangle filtering with reflecting boundaries"
+    n = length(x)
+    t = zeros(eltype(x),n+2*nb)
+    for i in 1:n
+        xi = x[i]/(nb*nb)
+        t[i] -= xi
+        t[i+nb] += 2*xi
+        t[i+2*nb] -= xi
+    end
+    doubint!(t)
+    return fold(t, nb)
+end
+
+# ╔═╡ 5851e944-3acf-4543-9ec1-a96fd009ab2a
+function smooth(x::Array, nb::Vector{Int}) 
+    "multidimensional smoothing"
+    y = deepcopy(x)
+    # loop over dimensions
+    for dim in 1:length(nb)
+        y = mapslices(slice -> smooth(slice, nb[dim]), y; dims=dim)
+    end
+    return y
+end
+
+# ╔═╡ 045322d4-5418-40d1-ba76-542a44949ada
+function conjgrad(forward::Function, adjoint::Function, shaping::Function, ϵ::Float64, d::Array, p0::Array, niter::Int; tol=1.0e-6, verb=true)
+    "Conjugate-gradient algorithm for shaping regularization"
+    p = deepcopy(p0)
+    x = shaping(p)
+    r = forward(x) .- d      
+    sp, sx, sr = similar(p), similar(x), similar(r)
+    g0 = gnp = zero(Float64)
+    for iter in 1:niter
+        gx = adjoint(r) - ϵ*x
+        gp = shaping(gx) + ϵ*p
+        gx = shaping(gp)
+        gr = forward(gx)
+        
+        gn = real(gp ⋅ gp)
+		if verb
+	        @show iter, gn 
+		end
+        
+        if iter==1
+            sp, sx, sr = gp, gx, gr
+			g0 = gn
+        else
+            β = gn/gnp
+			γ = gn/g0
+			if (β < tol || gn/g0 < tol)
+				if verb
+					println("converged: β=$(β) γ=$(γ)")
+				end
+				break
+			end
+            sp = gp + β*sp
+            sx = gx + β*sx
+            sr = gr + β*sr
+        end
+        gnp = gn
+        
+        α = real(sr ⋅ sr + ϵ*(sp ⋅ sp -  sx ⋅ sx))
+        α = - gn/α
+        
+        p = p + α*sp
+        x = x + α*sx
+        r = r + α*sr
+    end
+    return x
+end
+
+# ╔═╡ 928e9909-c891-4d09-8aff-b19d5358fc5d
+function regression(f::Array, b)
+	n = size(f)
+	d = zeros(eltype(b),n[1:end-1])
+	nk, nx = n[end], length(d)
+	for k in 1:nk, x in 1:nx
+		xk = x + (k-1)*nx
+		d[x] += f[xk] * b[xk]
+	end
+	return d
+end
+
+# ╔═╡ bb00f462-afb5-4bdf-824b-2e9060b15b72
+function regression_adjoint(f::Array, d::Array)
+	n = size(f)
+	nk, nx = n[end], length(d)
+	b = Array{eltype(d)}(undef, n)
+	for k in 1:nk, x in 1:nx
+		xk = x + (k-1)*nx
+		b[xk] = conj(f[xk]) * d[x]
+	end
+	return b
+end
+
+# ╔═╡ 9e339081-a47f-49b4-8f71-bdb6b7ba6503
+function regularized_regression(data::Array, basis::Array, radius::Array; niter=100)
+	p0 = zeros(eltype(data), size(basis))
+	# normalization
+	norm = real(basis ⋅ basis)
+    norm = sqrt(length(basis)/norm)
+	return conjgrad(x -> regression(basis*norm, x), 
+					y -> regression_adjoint(basis*norm, y),
+		            x -> smooth(x, radius), 1.0, data*norm, p0, niter)
+end
+
+# ╔═╡ 6157f4a7-f4ea-4858-ab24-760944f4d8e3
+pef = regularized_regression(waveform_complex, shift_complex, [5]);
+
+# ╔═╡ 2434b8a9-6891-440e-bd18-fae267ca17c7
+res = waveform_complex - regression(shift_complex, pef);
+
+# ╔═╡ 79efc656-90a0-4a2a-8843-21464c20947e
+plot_residual(time, signal, title, max) = 
+     plot(time, real(signal),  label=:none, ylim=(-max,max), title=title,
+		  xlabel="Time (s)", ylabel="Amplitude")
+
+# ╔═╡ 3cd485a2-61f9-4050-b2e6-fabb19f81912
+t2 = time[1:512]
+
+# ╔═╡ 76ace819-2aa4-41df-8724-587071312cd8
+plot_residual(t2, res, "Deconvolution", maximum(clean_waveform))
+
+# ╔═╡ 43d874d1-f740-4469-ae09-46e775cd03a9
+function find_roots(pef)
+	nt, nf = size(pef)
+	rs = similar(pef)
+	polynomial = Array{eltype(pef)}(undef, 1+nf)
+	polynomial[1] = one(eltype(pef))
+	for it in 1:nt
+		polynomial[2:end] = - pef[it,:]
+		rs[it,:] = sort(roots(Polynomial(polynomial)), by=angle)
+	end
+	return rs
+end
+
+# ╔═╡ e41bb6a6-d2bb-4a4e-807d-cfbec6bdcf91
+rs = find_roots(pef);
+
+# ╔═╡ dc944630-2939-47f2-8074-a3d0b5d8747a
+freq_2 = -angle.(rs)/(2π*dt); 
+
+# ╔═╡ 8fdaaca6-745d-4487-a345-324afad1ae65
+plot(t2, freq_2, title="Estimated Frequencies",
+	 label=["Component 1" "Component 2"], xlabel="Time (s)", ylabel="Frequency (Hz)")
+
+# ╔═╡ 804be6e2-b267-4ca3-ab44-d498a2d81602
+pfreq = cumsum(freq_2; dims=1)*dt ./ (t2 .+dt); # phase frequency
+
+# ╔═╡ 0b48f944-5b56-4bc2-8be6-8829367e5274
+plot(time[1:512], pfreq, title="Estimated Frequencies",
+	 label=["Component 1" "Component 2"], xlabel="Time (s)", ylabel="Frequency (Hz)")
+
+# ╔═╡ d8d39135-1484-4498-9296-0afee4b1c1f7
+comps = exp.(im * 2π * pfreq .* t2);
+
+# ╔═╡ 4b862af6-9804-41d8-9154-32348d3e20f2
+
+
+# ╔═╡ 6bc6b998-7e5a-49e3-875a-bcc10d1bcf68
+amps = regularized_regression(waveform_complex, comps, [10]);
+
+# ╔═╡ f9345e49-9836-4426-9bae-80e154b664cd
+plot_residual(t2, waveform_complex - regression(comps, amps), 
+			  "Regression Residual", maximum(clean_waveform))
+
+# ╔═╡ defd0e71-c340-4dd2-8a5d-3ce54ad42d86
+decomp = real(amps .* comps);
+
+# ╔═╡ 08c7ee99-348b-4b59-951d-c9477c615120
+plot_signal(time, signal, title; color=1) = 
+     plot(time, signal, title=title, label=:none, color=color,
+		  xlabel="Time (s)", ylabel="Amplitude")
+
+# ╔═╡ 45287db0-c69c-42d5-92f4-2de4e2bb7c5a
+begin
+	pd1 = plot_signal(t2, decomp[:,1], "Component 1"; color=1)
+	pd2 = plot_signal(t2, decomp[:,2], "Component 2"; color=2)
+	pd3 = plot_signal(t2, decomp[:,3], "Component 3"; color=3)
+	pd4 = plot_signal(t2, decomp[:,4], "Component 4"; color=4)
+	pd5 = plot_signal(t2, decomp[:,5], "Component 5"; color=5)
+	plot(pd1, pd2, pd3, pd4, pd5, layout=(5, 1))
+end
+
 # ╔═╡ 00000000-0000-0000-0000-000000000001
 PLUTO_PROJECT_TOML_CONTENTS = """
 [deps]
+FFTW = "7a1cc6ca-52ef-59f5-83cd-3a7055c09341"
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 NPZ = "15e1cf62-19b3-5cfa-8e77-841668bca605"
 Plots = "91a5bcdd-55d7-5caf-9e0b-520d859cae80"
+Polynomials = "f27b6e38-b328-58d1-80ce-0feddd5e7a45"
+Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
 
 [compat]
+FFTW = "~1.10.0"
 NPZ = "~0.4.3"
 Plots = "~1.41.6"
+Polynomials = "~4.1.1"
 """
 
 # ╔═╡ 00000000-0000-0000-0000-000000000002
@@ -65,7 +942,21 @@ PLUTO_MANIFEST_TOML_CONTENTS = """
 
 julia_version = "1.12.6"
 manifest_format = "2.0"
-project_hash = "2a9de2abfe43fbfa3cb8337b30346c54ad629bcd"
+project_hash = "12a538d63ebb8156b357b6eb7fdd5cc65c6d6ce8"
+
+[[deps.AbstractFFTs]]
+deps = ["LinearAlgebra"]
+git-tree-sha1 = "d92ad398961a3ed262d8bf04a1a2b8340f915fef"
+uuid = "621f4979-c628-5d54-868e-fcf4e3e8185c"
+version = "1.5.0"
+
+    [deps.AbstractFFTs.extensions]
+    AbstractFFTsChainRulesCoreExt = "ChainRulesCore"
+    AbstractFFTsTestExt = "Test"
+
+    [deps.AbstractFFTs.weakdeps]
+    ChainRulesCore = "d360d2e6-b24c-11e9-a2a3-2a2ae2dbcce4"
+    Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [[deps.AliasTables]]
 deps = ["PtrArrays", "Random"]
@@ -153,6 +1044,21 @@ git-tree-sha1 = "21d088c496ea22914fe80906eb5bce65755e5ec8"
 uuid = "f0e56b4a-5159-44fe-b623-3e5288b988bb"
 version = "2.5.1"
 
+[[deps.ConstructionBase]]
+git-tree-sha1 = "b4b092499347b18a015186eae3042f72267106cb"
+uuid = "187b0558-2788-49d3-abe0-74a17ed4e7c9"
+version = "1.6.0"
+
+    [deps.ConstructionBase.extensions]
+    ConstructionBaseIntervalSetsExt = "IntervalSets"
+    ConstructionBaseLinearAlgebraExt = "LinearAlgebra"
+    ConstructionBaseStaticArraysExt = "StaticArrays"
+
+    [deps.ConstructionBase.weakdeps]
+    IntervalSets = "8197267c-284f-5f27-9208-e0e47529a953"
+    LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+    StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
+
 [[deps.Contour]]
 git-tree-sha1 = "439e35b0b36e2e5881738abc8857bd92ad6ff9a8"
 uuid = "d38c429a-6771-53c6-b99e-75d170b6e991"
@@ -165,9 +1071,9 @@ version = "1.16.0"
 
 [[deps.DataStructures]]
 deps = ["OrderedCollections"]
-git-tree-sha1 = "6fb53a69613a0b2b68a0d12671717d307ab8b24e"
+git-tree-sha1 = "b0bc6d2cad1fed8b7fd59a1551a991cb3d2809e6"
 uuid = "864edb3b-99cc-5e75-8d2d-829cb0a9cfe8"
-version = "0.19.5"
+version = "0.19.6"
 
 [[deps.Dates]]
 deps = ["Printf"]
@@ -210,9 +1116,9 @@ version = "0.1.11"
 
 [[deps.Expat_jll]]
 deps = ["Artifacts", "JLLWrappers", "Libdl"]
-git-tree-sha1 = "c307cd83373868391f3ac30b41530bc5d5d05d08"
+git-tree-sha1 = "e6c4a6407a949e79a9d3f249bf49e6987c80e01f"
 uuid = "2e619515-83b5-522b-bb60-26c02a35a201"
-version = "2.8.1+0"
+version = "2.8.2+0"
 
 [[deps.FFMPEG]]
 deps = ["FFMPEG_jll"]
@@ -225,6 +1131,18 @@ deps = ["Artifacts", "Bzip2_jll", "FreeType2_jll", "FriBidi_jll", "JLLWrappers",
 git-tree-sha1 = "7a58e45171b63ed4782f2d36fdee8713a469e6e0"
 uuid = "b22a6f82-2f65-5046-a5b2-351ab43fb4e5"
 version = "8.1.2+0"
+
+[[deps.FFTW]]
+deps = ["AbstractFFTs", "FFTW_jll", "Libdl", "LinearAlgebra", "MKL_jll", "Preferences", "Reexport"]
+git-tree-sha1 = "97f08406df914023af55ade2f843c39e99c5d969"
+uuid = "7a1cc6ca-52ef-59f5-83cd-3a7055c09341"
+version = "1.10.0"
+
+[[deps.FFTW_jll]]
+deps = ["Artifacts", "JLLWrappers", "Libdl"]
+git-tree-sha1 = "6866aec60ef98e3164cd8d6855225684207e9dff"
+uuid = "f5851436-0d7a-5f13-b9de-f02708fd171a"
+version = "3.3.12+0"
 
 [[deps.FileIO]]
 deps = ["Pkg", "Requires", "UUIDs"]
@@ -268,6 +1186,11 @@ deps = ["Artifacts", "JLLWrappers", "Libdl"]
 git-tree-sha1 = "7a214fdac5ed5f59a22c2d9a885a16da1c74bbc7"
 uuid = "559328eb-81f9-559d-9380-de523a88c83c"
 version = "1.0.17+0"
+
+[[deps.Future]]
+deps = ["Random"]
+uuid = "9fa8497b-333b-5362-9e8d-4d0656e87820"
+version = "1.11.0"
 
 [[deps.GLFW_jll]]
 deps = ["Artifacts", "JLLWrappers", "Libdl", "Libglvnd_jll", "Xorg_libXcursor_jll", "Xorg_libXi_jll", "Xorg_libXinerama_jll", "Xorg_libXrandr_jll", "libdecor_jll", "xkbcommon_jll"]
@@ -334,6 +1257,12 @@ git-tree-sha1 = "f923f9a774fcf3f5cb761bfa43aeadd689714813"
 uuid = "2e76f6c2-a576-52d4-95c1-20adfe4de566"
 version = "8.5.1+0"
 
+[[deps.IntelOpenMP_jll]]
+deps = ["Artifacts", "JLLWrappers", "LazyArtifacts", "Libdl"]
+git-tree-sha1 = "ec1debd61c300961f98064cfb21287613ad7f303"
+uuid = "1d5cc7b8-4909-519e-a0f8-d0f5ad9712d0"
+version = "2025.2.0+0"
+
 [[deps.InteractiveUtils]]
 deps = ["Markdown"]
 uuid = "b77e0a4c-d291-57a0-90e8-8db25a27a240"
@@ -370,9 +1299,9 @@ version = "1.6.1"
 
 [[deps.JpegTurbo_jll]]
 deps = ["Artifacts", "JLLWrappers", "Libdl"]
-git-tree-sha1 = "c0c9b76f3520863909825cbecdef58cd63de705a"
+git-tree-sha1 = "1dae3057da6f2b9c857afef03177bbdc7c4afe92"
 uuid = "aacddb02-875f-59d6-b918-886e6ef4fbf8"
-version = "3.1.5+0"
+version = "3.2.0+0"
 
 [[deps.JuliaSyntaxHighlighting]]
 deps = ["StyledStrings"]
@@ -393,9 +1322,9 @@ version = "4.1.0+0"
 
 [[deps.LLVMOpenMP_jll]]
 deps = ["Artifacts", "JLLWrappers", "Libdl"]
-git-tree-sha1 = "eb62a3deb62fc6d8822c0c4bef73e4412419c5d8"
+git-tree-sha1 = "b7970cef8ae1c990ba0c09cd8bdc1145e006632f"
 uuid = "1d63c593-3942-5779-bab2-d838dc0a180e"
-version = "18.1.8+0"
+version = "22.1.7+0"
 
 [[deps.LaTeXStrings]]
 git-tree-sha1 = "dda21b8cbd6a6c40d9d02a73230f9d70fed6918c"
@@ -404,9 +1333,9 @@ version = "1.4.0"
 
 [[deps.Latexify]]
 deps = ["Format", "Ghostscript_jll", "InteractiveUtils", "LaTeXStrings", "MacroTools", "Markdown", "OrderedCollections", "Requires"]
-git-tree-sha1 = "44f93c47f9cd6c7e431f2f2091fcba8f01cd7e8f"
+git-tree-sha1 = "24390f715ff0795a1c4b912d788f18c52c6abd19"
 uuid = "23fbe1c1-3f47-55db-b15f-69d7ec21a316"
-version = "0.16.10"
+version = "0.16.11"
 
     [deps.Latexify.extensions]
     DataFramesExt = "DataFrames"
@@ -419,6 +1348,11 @@ version = "0.16.10"
     SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
     SymEngine = "123dc426-2d89-5057-bbad-38513e3affd8"
     tectonic_jll = "d7dd28d6-a5e6-559c-9131-7eb760cdacc5"
+
+[[deps.LazyArtifacts]]
+deps = ["Artifacts", "Pkg"]
+uuid = "4af54fe1-eca0-43a8-85a7-787d91b784e3"
+version = "1.11.0"
 
 [[deps.LibCURL]]
 deps = ["LibCURL_jll", "MozillaCACerts_jll"]
@@ -475,9 +1409,9 @@ version = "2.42.0+0"
 
 [[deps.Libtiff_jll]]
 deps = ["Artifacts", "JLLWrappers", "JpegTurbo_jll", "LERC_jll", "Libdl", "XZ_jll", "Zlib_jll", "Zstd_jll"]
-git-tree-sha1 = "f04133fe05eff1667d2054c53d59f9122383fe05"
+git-tree-sha1 = "aebd334d06cee9f24cea70bd19a39749daf73881"
 uuid = "89763e89-9b03-5906-acba-b20f662cd828"
-version = "4.7.2+0"
+version = "4.7.3+0"
 
 [[deps.Libuuid_jll]]
 deps = ["Artifacts", "JLLWrappers", "Libdl"]
@@ -515,6 +1449,12 @@ deps = ["Dates", "Logging"]
 git-tree-sha1 = "f00544d95982ea270145636c181ceda21c4e2575"
 uuid = "e6f89c97-d47a-5376-807f-9c37f3926c36"
 version = "1.2.0"
+
+[[deps.MKL_jll]]
+deps = ["Artifacts", "IntelOpenMP_jll", "JLLWrappers", "LazyArtifacts", "Libdl", "oneTBB_jll"]
+git-tree-sha1 = "282cadc186e7b2ae0eeadbd7a4dffed4196ae2aa"
+uuid = "856f044c-d86e-5d09-b602-aeab76dc8ba7"
+version = "2025.2.0+0"
 
 [[deps.MacroTools]]
 git-tree-sha1 = "1e0228a030642014fe5cfe68c2c0a818f9e3f522"
@@ -675,6 +1615,26 @@ version = "1.41.6"
     ImageInTerminal = "d8c32880-2388-543b-8c61-d9f865259254"
     Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
 
+[[deps.Polynomials]]
+deps = ["LinearAlgebra", "OrderedCollections", "Setfield", "SparseArrays"]
+git-tree-sha1 = "2d99b4c8a7845ab1342921733fa29366dae28b24"
+uuid = "f27b6e38-b328-58d1-80ce-0feddd5e7a45"
+version = "4.1.1"
+
+    [deps.Polynomials.extensions]
+    PolynomialsChainRulesCoreExt = "ChainRulesCore"
+    PolynomialsFFTWExt = "FFTW"
+    PolynomialsMakieExt = "Makie"
+    PolynomialsMutableArithmeticsExt = "MutableArithmetics"
+    PolynomialsRecipesBaseExt = "RecipesBase"
+
+    [deps.Polynomials.weakdeps]
+    ChainRulesCore = "d360d2e6-b24c-11e9-a2a3-2a2ae2dbcce4"
+    FFTW = "7a1cc6ca-52ef-59f5-83cd-3a7055c09341"
+    Makie = "ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a"
+    MutableArithmetics = "d8a4904e-b15c-11e9-3269-09a3773c0cb0"
+    RecipesBase = "3cdcf5f2-1ef4-517c-9805-6587b60abb01"
+
 [[deps.PrecompileTools]]
 deps = ["Preferences"]
 git-tree-sha1 = "edbeefc7a4889f528644251bdb5fc9ab5348bc2c"
@@ -780,6 +1740,12 @@ version = "1.3.0"
 uuid = "9e88b42a-f829-5b0c-bbe9-9e923198166b"
 version = "1.11.0"
 
+[[deps.Setfield]]
+deps = ["ConstructionBase", "Future", "MacroTools", "StaticArraysCore"]
+git-tree-sha1 = "c5391c6ace3bc430ca630251d02ea9687169ca68"
+uuid = "efcf1570-3423-57d1-acb7-fd33fddbac46"
+version = "1.1.2"
+
 [[deps.Showoff]]
 deps = ["Dates", "Grisu"]
 git-tree-sha1 = "91eddf657aca81df9ae6ceb20b959ae5653ad1de"
@@ -811,6 +1777,11 @@ deps = ["Random"]
 git-tree-sha1 = "4f96c596b8c8258cc7d3b19797854d368f243ddc"
 uuid = "860ef19b-820b-49d6-a774-d7a799459cd3"
 version = "1.0.4"
+
+[[deps.StaticArraysCore]]
+git-tree-sha1 = "6ab403037779dae8c514bad259f32a447262455a"
+uuid = "1e83bf80-4336-4d27-bf5d-d5a4f845583c"
+version = "1.4.4"
 
 [[deps.Statistics]]
 deps = ["LinearAlgebra"]
@@ -1062,9 +2033,9 @@ version = "1.4.7+0"
 
 [[deps.Xorg_xkeyboard_config_jll]]
 deps = ["Artifacts", "JLLWrappers", "Libdl", "Xorg_xkbcomp_jll"]
-git-tree-sha1 = "ed349d26affcacafbc7fc2941ace1fb98f71e715"
+git-tree-sha1 = "2e59214e017a55cb87474a00fa76035c82ac0e17"
 uuid = "33bec58e-1273-512f-9401-5d533626f822"
-version = "2.47.0+1"
+version = "2.47.0+2"
 
 [[deps.Xorg_xtrans_jll]]
 deps = ["Artifacts", "JLLWrappers", "Libdl"]
@@ -1177,6 +2148,12 @@ deps = ["Artifacts", "Libdl"]
 uuid = "8e850ede-7688-5339-a07c-302acd2aaf8d"
 version = "1.64.0+1"
 
+[[deps.oneTBB_jll]]
+deps = ["Artifacts", "JLLWrappers", "LazyArtifacts", "Libdl"]
+git-tree-sha1 = "da8c1f6eee04831f14edcfa5dae611d309807e57"
+uuid = "1317d2d5-d96f-522e-a858-c73665f53c3e"
+version = "2022.3.0+0"
+
 [[deps.p7zip_jll]]
 deps = ["Artifacts", "CompilerSupportLibraries_jll", "Libdl"]
 uuid = "3f19e933-33d8-53b3-aaab-bd5110c3b7a0"
@@ -1212,5 +2189,105 @@ version = "1.13.0+0"
 # ╠═22a06f65-87e4-4b7b-9b9d-8c56a104b9d1
 # ╠═7f51fe07-fdd2-4e26-884f-ae0790f8f465
 # ╠═d11c5024-07cf-4b08-a98b-ae64987fdca7
+# ╟─9b98817e-7b2d-48ae-85de-6418d27d36e3
+# ╠═8429bafa-5693-42ad-ba3c-9099e246d926
+# ╠═f6f23d0d-7d57-4874-9677-681c45e4e491
+# ╠═de60ab92-66ef-4b5f-88d1-d70ff12a81ea
+# ╠═054453dc-79e7-4a97-b2c5-45b3f58a57f5
+# ╠═67e739c1-5af3-47c1-871a-406fae2d5d6a
+# ╠═cbd94944-8199-4d97-97e4-294d9e991c8e
+# ╠═5c469637-4d29-4f17-9702-40416d2ce79a
+# ╟─5c037904-9696-44de-8095-735f8ee9daba
+# ╠═81e96b69-6372-4353-83be-0a5f6b93a463
+# ╠═f71e3ad8-c33a-449c-88c2-82cbc10d5c8a
+# ╠═8256677e-23dc-4e21-ba14-121aa1653784
+# ╠═b7f3b638-b5f1-4f80-b29f-44917bd0cf9d
+# ╠═97ed0e90-8246-45c1-b432-1ad6a2039d69
+# ╠═88629cd2-c571-42dd-9777-78e479957161
+# ╠═b26cfdfa-6169-4e53-87f5-0a827d07767b
+# ╠═545f9bdf-1b45-4aef-8f48-c16c39b7d912
+# ╠═5f1e45b1-f568-40a7-83e7-f1457e9cd534
+# ╠═293ce04f-83b3-452f-b97e-bbe04820a510
+# ╠═c3026dd9-9bbc-4b89-845a-848b82d3b74e
+# ╟─81545e58-8d80-4182-b22a-44a04a8d2703
+# ╠═064e2b0d-0501-468e-82f0-593371dc7d0d
+# ╠═84560d93-a84f-42e7-bebf-991390476871
+# ╠═9917bb59-756d-4ea2-8299-8db158bdd8fb
+# ╠═6221a4a8-e824-4523-80af-eaafcc55fe0c
+# ╠═5262f4ad-0518-417f-b867-8a819f590efd
+# ╠═5e21d3ba-57f9-41bc-ac1b-c63cc1a956df
+# ╠═321d88f9-2e07-4828-81be-7b531eea09ce
+# ╠═32de5b7b-6640-4c0b-bf25-ca2b8738a88b
+# ╠═888e3214-8795-4fd7-86d2-b78858884d24
+# ╠═46f2880c-b050-499f-bcc3-460787950365
+# ╠═4abccb83-e1bb-4247-85b7-779df6c69c99
+# ╠═685f88ad-2b63-4aaf-9019-64c8620663d2
+# ╠═821365d2-953e-4d91-a54d-29893b081555
+# ╠═5f5670a8-09b7-4b49-979f-9d7645a1983c
+# ╠═ba79d814-b325-42b8-b960-404581806a5d
+# ╠═c1298416-24e2-408a-9915-574dbdd08bb1
+# ╠═1a0a605e-0fe7-48f6-a06a-f7a3df3a211e
+# ╠═7dc0b97a-e741-4d6b-9ea9-0f6e73834f5a
+# ╠═9773ab8d-2540-4163-98eb-e9f5c8a94f30
+# ╠═c2639c51-5eaa-4c24-957c-9b38358c98bb
+# ╠═1f85431f-65b6-4c44-93c7-5643dacac900
+# ╠═3d7b8cbc-cb84-4cd4-9051-2dadea0f4ff8
+# ╠═552807ab-4899-4922-ab6f-20bd57ea354a
+# ╠═3164fb18-bdfa-43cc-8943-72e7162ba5c7
+# ╠═0e6bc2f0-4aed-4939-9edb-a57e04a87c98
+# ╠═5697e167-4c99-45b2-8bf1-cd56e6bdb160
+# ╠═28856517-823f-4c65-8c00-21388ddaf137
+# ╠═68fbb745-3de9-435b-8e58-e1b4bea96bfe
+# ╠═77ecacb7-e850-4134-8408-ffabeeaa5f48
+# ╠═280457c4-0bcd-4219-9867-9cb85fd0fb30
+# ╠═ce5949cf-f4e7-4c30-a730-8831507df664
+# ╠═08842a6f-d74b-4e5f-95f2-46cc56e918f6
+# ╠═38afd84e-8a4f-4883-9948-0449a06870f0
+# ╟─6530d669-57c0-43d2-9eb7-4355bf5f4d9f
+# ╠═36541509-0702-478d-9b6b-c9eb680e3443
+# ╠═eb96edc0-d723-4844-9f63-1cb94cbd9e3a
+# ╠═c60cf054-b80c-4bd8-8e93-6af965acc5df
+# ╠═b67bbc8f-f105-48c1-aaca-a505e2085fa7
+# ╠═d1cf5ea2-d330-456d-8659-503f075d8bf9
+# ╠═c88ee0db-fa60-4d04-8a2a-59fe96d7e1d6
+# ╠═7fa751e0-ce6d-4648-97a1-6d5b7388f444
+# ╠═56674e96-5abf-4528-8b94-71f7df1125f3
+# ╠═b665d281-0b13-4c44-b340-42822f701c2d
+# ╠═1f56b385-8a59-44a7-bada-5113fa690a79
+# ╠═67ead3a0-e758-454e-b8f5-1e3b3bc1effe
+# ╟─1f63bd36-52ef-432f-807d-11211f7f6fa5
+# ╠═2d754a80-22fc-41c1-ae78-ba230f4efbfe
+# ╠═1b3a5fe9-397b-4eef-9507-de6c708cce77
+# ╟─7917fb82-c8e9-43fc-88d3-46548a5236dd
+# ╠═d24f7bd3-54f2-4511-92d0-965b598f48ef
+# ╠═8c62791a-c2ea-49c4-a19c-785a77abc8cb
+# ╠═f1636129-ab35-4078-a028-1d1308373eac
+# ╠═af815aa4-1004-49af-afbe-b226eba6cc2d
+# ╠═edbecc51-a939-4d9a-b96f-cfa6fa03cb41
+# ╠═c92eb9b9-f518-4aed-a82d-a24830710b11
+# ╠═5851e944-3acf-4543-9ec1-a96fd009ab2a
+# ╠═045322d4-5418-40d1-ba76-542a44949ada
+# ╠═9e339081-a47f-49b4-8f71-bdb6b7ba6503
+# ╠═928e9909-c891-4d09-8aff-b19d5358fc5d
+# ╠═bb00f462-afb5-4bdf-824b-2e9060b15b72
+# ╠═6157f4a7-f4ea-4858-ab24-760944f4d8e3
+# ╠═2434b8a9-6891-440e-bd18-fae267ca17c7
+# ╠═79efc656-90a0-4a2a-8843-21464c20947e
+# ╠═3cd485a2-61f9-4050-b2e6-fabb19f81912
+# ╠═76ace819-2aa4-41df-8724-587071312cd8
+# ╠═09ba988f-1716-46af-b19c-ed77d7045c64
+# ╠═43d874d1-f740-4469-ae09-46e775cd03a9
+# ╠═e41bb6a6-d2bb-4a4e-807d-cfbec6bdcf91
+# ╠═dc944630-2939-47f2-8074-a3d0b5d8747a
+# ╠═8fdaaca6-745d-4487-a345-324afad1ae65
+# ╠═804be6e2-b267-4ca3-ab44-d498a2d81602
+# ╠═0b48f944-5b56-4bc2-8be6-8829367e5274
+# ╠═d8d39135-1484-4498-9296-0afee4b1c1f7
+# ╠═4b862af6-9804-41d8-9154-32348d3e20f2
+# ╠═6bc6b998-7e5a-49e3-875a-bcc10d1bcf68
+# ╠═f9345e49-9836-4426-9bae-80e154b664cd
+# ╠═defd0e71-c340-4dd2-8a5d-3ce54ad42d86
+# ╠═08c7ee99-348b-4b59-951d-c9477c615120
+# ╠═45287db0-c69c-42d5-92f4-2de4e2bb7c5a
 # ╟─00000000-0000-0000-0000-000000000001
 # ╟─00000000-0000-0000-0000-000000000002
