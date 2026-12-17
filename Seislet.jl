@@ -19,6 +19,9 @@ using Printf
 # ╔═╡ 09ba988f-1716-46af-b19c-ed77d7045c64
 using Polynomials
 
+# ╔═╡ 0b79f1b2-7592-4210-8436-1a5b5e8506fe
+using Statistics
+
 # ╔═╡ e30736fa-a0cd-11f1-985f-6fbed321b663
 md"""
 # Compression of earthquake recordings using the seislet transform
@@ -48,7 +51,10 @@ download("https://github.com/quentingageclark-a11y/QC_FALL_RESEARCH_SEISMIC/raw/
 earthquake = npzread("earthquake.npz")
 
 # ╔═╡ 7b6c30aa-3b33-485a-9131-9d0c31b369dd
-waveform = earthquake["arr_0"][:,1] # extract the Z component
+begin
+	waveform = earthquake["arr_0"][:,1] # extract the Z component
+	waveform /= maximum(abs.(waveform))
+end
 
 # ╔═╡ 7f51fe07-fdd2-4e26-884f-ae0790f8f465
 time=range(start=0, stop=26.95, step=0.05)
@@ -621,10 +627,15 @@ end
 
 # ╔═╡ c60cf054-b80c-4bd8-8e93-6af965acc5df
 begin
-	# Make a working copy and transform in place
-	coefs_seislet_haar = copy(signal_2)
-	seislet_haar!(coefs_seislet_haar, z_2, inv=false)
+    # Apply full seislet transform (handles zero-padding and coefficient ordering)
+    coefs_seislet_haar = seislet(seislet_haar!, signal_2, z_2; inv=false)
+
+    # For csignal:
+    csignal_seislet = seislet(seislet_haar!, csignal, z_2; inv=false)
 end
+
+# ╔═╡ c69cd26d-06d1-49c9-8e7b-d76a4068d262
+plot(abs.(csignal))
 
 # ╔═╡ b67bbc8f-f105-48c1-aaca-a505e2085fa7
 plot(abs.(coefs_seislet_haar))
@@ -634,6 +645,9 @@ plot(real.(csignal))
 
 # ╔═╡ c88ee0db-fa60-4d04-8a2a-59fe96d7e1d6
 plot(real.(signal_2))
+
+# ╔═╡ 6568300e-818a-45f4-8465-c941e01a8b42
+plot(abs.(earthquake_seislet_haar), title="Seislet Transform (single frequency)", xlabel="Coefficient Index")
 
 # ╔═╡ 7fa751e0-ce6d-4648-97a1-6d5b7388f444
 begin
@@ -687,9 +701,7 @@ end
 shift = causal_shifts1(clean_waveform, 1:5);
 
 # ╔═╡ 7917fb82-c8e9-43fc-88d3-46548a5236dd
-md"""
-### Change later to 1:5
-"""
+
 
 # ╔═╡ d24f7bd3-54f2-4511-92d0-965b598f48ef
 size(shift)
@@ -878,15 +890,21 @@ rs = find_roots(pef);
 freq_2 = -angle.(rs)/(2π*dt); 
 
 # ╔═╡ 8fdaaca6-745d-4487-a345-324afad1ae65
-plot(t2, freq_2, title="Estimated Frequencies",
-	 label=["Component 1" "Component 2"], xlabel="Time (s)", ylabel="Frequency (Hz)")
+plot(t2, freq_2[:,1:4], title="Estimated Frequencies",
+	 label=["Component 1" "Component 2" "Component 3" "Component 4"], xlabel="Time (s)", ylabel="Frequency (Hz)")
+
+# ╔═╡ d5a8d406-b094-42f9-922c-a2864d8dde65
+zs = exp.(im * 2π * freq_2 * dt);
 
 # ╔═╡ 804be6e2-b267-4ca3-ab44-d498a2d81602
 pfreq = cumsum(freq_2; dims=1)*dt ./ (t2 .+dt); # phase frequency
 
 # ╔═╡ 0b48f944-5b56-4bc2-8be6-8829367e5274
-plot(time[1:512], pfreq, title="Estimated Frequencies",
-	 label=["Component 1" "Component 2"], xlabel="Time (s)", ylabel="Frequency (Hz)")
+plot(time[1:512], pfreq[:,1:4], title="Estimated Frequencies", linewidth=2,
+	 label=["Component 1" "Component 2" "Component 3" "Component 4"], xlabel="Time (s)", ylabel="Frequency (Hz)")
+
+# ╔═╡ 674d7f19-a15b-41ca-99f2-7e35ed467680
+size(pfreq)
 
 # ╔═╡ d8d39135-1484-4498-9296-0afee4b1c1f7
 comps = exp.(im * 2π * pfreq .* t2);
@@ -902,12 +920,15 @@ plot_residual(t2, waveform_complex - regression(comps, amps),
 			  "Regression Residual", maximum(clean_waveform))
 
 # ╔═╡ defd0e71-c340-4dd2-8a5d-3ce54ad42d86
-decomp = real(amps .* comps);
+begin
+	cdecomp = amps .* comps
+	decomp = real(cdecomp);
+end
 
 # ╔═╡ 08c7ee99-348b-4b59-951d-c9477c615120
 plot_signal(time, signal, title; color=1) = 
-     plot(time, signal, title=title, label=:none, color=color,
-		  xlabel="Time (s)", ylabel="Amplitude")
+     plot(time, signal, size = (700, 1000), title=title, label=:none, color=color,
+		  xlabel="Time (s)", ylabel="Amplitude", ylim=(-0.5,0.5))
 
 # ╔═╡ 45287db0-c69c-42d5-92f4-2de4e2bb7c5a
 begin
@@ -919,6 +940,195 @@ begin
 	plot(pd1, pd2, pd3, pd4, pd5, layout=(5, 1))
 end
 
+# ╔═╡ 7f1339b7-ae36-48b5-93e3-1a54a46b69ac
+md"""
+***TO GET A BETTER COMPRESSION RATIO, we could throw out one component
+"""
+
+# ╔═╡ da767933-9d52-45c7-978e-65cf63b72740
+function seislet_frame(transform::Function, signals, zs; inv::Bool=false)
+    frame = similar(signals)
+    ns = size(signals, 2)
+    for is in 1:ns
+        # Applies the specified transform function dynamically
+        frame[:, is] = transform(signals[:, is], zs[:, is]; inv=inv)
+    end
+    return frame
+end
+
+# ╔═╡ 0b870bac-c930-4e55-b4e4-3f2b4979876a
+frame = seislet_frame((x, z; inv=false) -> seislet(seislet_haar!, x, z; inv=inv), cdecomp, zs);
+
+# ╔═╡ b5f878bd-3d62-44ab-8ae9-0a36cbf9f340
+plot_seislet(seislet, title; color=1) = 
+     plot(abs.(seislet), size = (700, 1000), title=title, label=:none, color=color,
+		  xlabel="Scale", ylabel="Amplitude", ylim=(-0.5,0.5))
+
+# ╔═╡ 894aebdf-df73-422c-b6e3-ff5c0af40a37
+begin
+	ps1 = plot_seislet(frame[:,1], "Component 1"; color=1)
+	ps2 = plot_seislet(frame[:,2], "Component 2"; color=2)
+	ps3 = plot_seislet(frame[:,3], "Component 3"; color=3)
+	ps4 = plot_seislet(frame[:,4], "Component 4"; color=4)
+	plot(ps1, ps2, ps3, ps4, layout=(4, 1))
+end
+
+# ╔═╡ c20d7360-59cb-4a2b-a7d9-a9605ef2684e
+coef4 = coef(vcat(frame[:,1],frame[:,2],frame[:,3],frame[:,4]));
+
+# ╔═╡ d9bc6298-8121-4162-bc58-fca310424574
+plot([coef1[1:512], coef4[1:512]], labels=["DWT" "Seislet Frame"], 
+     linewidth=2, yscale=:log2, title="Decay of Coefficients")
+
+# ╔═╡ 3904dbd9-4d85-4778-a8ec-201c70ab06e1
+md"""
+### As Compared to the Earlier Non-Variable Seislet
+"""
+
+
+# ╔═╡ a6e1b3a1-0f27-4126-9533-bb0781d609a6
+plot([coef1[1:512], coef2[1:512], coef4[1:512]], labels=["DWT" "Seislet" "Seislet Frame"], 
+     linewidth=2, yscale=:log2, title="Decay of Coefficients")
+
+# ╔═╡ 0fd3427a-5323-4094-9ac2-1476f44c3d31
+th = quantile(abs.(frame[:,4]), 0.9)
+
+# ╔═╡ 70c51a79-b32e-4190-a0f3-044c8e8232f8
+# hard threshold -> look up soft threshold / shrinkange
+threshold(x, th_4) = abs(x) > th_4 ? x : 0
+
+# ╔═╡ 1b64153d-33c8-4af4-8846-b3f3399ad6c0
+frame_t_1 = threshold.(frame[:,1], th)
+
+# ╔═╡ ae30a127-9380-4545-8cab-81366c377adf
+frame_t_2 = threshold.(frame[:,2], th)
+
+# ╔═╡ 1ba6e283-59ba-4407-b9a0-bac67388995d
+frame_t_3 = threshold.(frame[:,3], th)
+
+# ╔═╡ 750eca68-51a2-421a-83db-743f9f06c590
+frame_t_4 = threshold.(frame[:,4], th)
+
+# ╔═╡ de48b31c-ce83-41e0-a27b-5494eab2f87e
+size(frame_t_1)
+
+# ╔═╡ 3ac3765c-4905-4613-a3a1-68670fcadfe7
+size(frame_t_2)
+
+# ╔═╡ 2bda54b2-aed0-4c5e-b265-87eb7c98a110
+coef5 = coef(vcat(frame_t_1,frame_t_2,frame_t_3,frame_t_4));
+
+# ╔═╡ 807c1e72-6433-480c-a137-f1b39161d50a
+size(coef5)
+
+# ╔═╡ 527da96b-bb11-4c70-9b9c-5b40bf8555ba
+coef5_nonzero = filter(!iszero, vcat(frame_t_1, frame_t_2, frame_t_3, frame_t_4))
+
+# ╔═╡ 627d3716-e0d8-4230-bdbb-ea23da38e18c
+size(coef5_nonzero)
+
+# ╔═╡ ea5d2b18-3771-4271-8b4f-45c39e2fac39
+begin
+	total_original_size = length(frame) # 2048 coefficients (512 samples × 4 components)
+	num_retained = length(coef5_nonzero)
+	
+	compression_ratio = total_original_size / num_retained
+	sparsity_percentage = (1 - num_retained / total_original_size) * 100
+	
+	println("Retained Coefficients: $num_retained out of $total_original_size")
+	println("Compression Ratio: $(round(compression_ratio, digits=2))x")
+	println("Sparsity (Zeroed out): $(round(sparsity_percentage, digits=2))%")
+end
+
+# ╔═╡ 28406e72-55fd-4578-bd2d-8d2c7d3390cd
+md"""
+## Plan
+
+- Switch from `seislet_haar!` to `seislet(seislet_haar!, seis, z; inv=false);` DONE
+- Compare sparsity (by %, number of coefs, etc) DONE
+- Threshold and apply inverse transform DONE
+- From Haar to higher-order transform (small extra coding)
+"""
+
+# ╔═╡ 831ae7c3-4487-4515-9468-b3dc88dc1290
+begin
+    # 1. Compute the threshold (90th percentile of absolute coefficients)
+    th_dwt = quantile(abs.(coef1), 0.9)
+    
+    # 2. Apply thresholding element-wise
+    coef1_thresh = threshold.(coef1, th_dwt)
+    
+    # 3. Count how many coefficients are retained (non-zero)
+    num_retained_dwt = count(!iszero, coef1_thresh)
+    total_dwt = length(coef1)
+    
+    # 4. Calculate compression metrics
+    compression_ratio_dwt = total_dwt / num_retained_dwt
+    sparsity_dwt = (1 - num_retained_dwt / total_dwt) * 100
+    
+    println("DWT Retained Coefficients: $num_retained_dwt out of $total_dwt")
+    println("DWT Compression Ratio: $(round(compression_ratio_dwt, digits=2))x")
+    println("DWT Sparsity (Zeroed out): $(round(sparsity_dwt, digits=2))%")
+end
+
+# ╔═╡ 4e758163-50b6-42a8-a3ad-9071cf6078cb
+begin
+	# 1. Use the original unsorted DWT vector
+	dwt_raw = copy(earthquake_dwt)
+	
+	# 2. Protect the lowest-frequency scaling coefficients (first 32)
+	n_trend = 32
+	remaining_budget = 52 - n_trend # 20 slots for largest details
+	
+	# 3. Find the threshold cutoff ONLY from the detail coefficients
+	details = abs.(dwt_raw[n_trend+1:end])
+	cutoff_dwt = sort(details, rev=true)[remaining_budget]
+	
+	# 4. Threshold details in-place while keeping approximation intact
+	dwt_thresh = copy(dwt_raw)
+	for i in (n_trend+1):length(dwt_thresh)
+		if abs(dwt_thresh[i]) < cutoff_dwt
+			dwt_thresh[i] = 0.0
+		end
+	end
+	
+	# 5. Reconstruct using standard DWT
+	rec_dwt = DWT(haar!, dwt_thresh, true)
+	
+	# 6. Seislet Frame reconstruction (52 largest coefficients)
+	all_frame_coeffs = abs.(vec(frame))
+	cutoff_val = sort(all_frame_coeffs, rev=true)[52]
+	frame_thresh = map(x -> abs(x) > cutoff_val ? x : zero(ComplexF64), frame)
+	
+	rec_frame_cols = seislet_frame((x, z; inv=true) -> seislet(seislet_haar!, x, z; inv=true), frame_thresh, zs; inv=true)
+	rec_frame = sum(real(rec_frame_cols), dims=2)[:, 1]
+	
+	# 7. Calculate Relative Errors
+	err_dwt   = norm(clean_waveform - rec_dwt) / norm(clean_waveform)
+	err_frame = norm(clean_waveform - rec_frame) / norm(clean_waveform)
+	
+	println("DWT Relative Error (52 coefs, trend protected): ", round(err_dwt, digits=4))
+	println("Seislet Frame Relative Error (52 coefs): ", round(err_frame, digits=4))
+end
+
+# ╔═╡ 8a7b4a55-283d-4aeb-b1f6-a0f16e348272
+begin
+	p_rec = plot(t2, clean_waveform, label="Clean Signal", color=:black, lw=1.5,
+	             title="Signal Reconstruction Comparison (52 Coefficients)",
+	             xlabel="Time (s)", ylabel="Amplitude")
+	plot!(p_rec, t2, rec_dwt, label="DWT (Trend + Details)", color=:red, linestyle=:dash, lw=1.2)
+	plot!(p_rec, t2, rec_frame, label="Seislet Frame", color=:blue, lw=1.2)
+	p_rec
+end
+
+# ╔═╡ b737cb67-923d-41c3-9e42-23ccec6ee8ee
+md"""
+So, seislet frame already does outpreform the dwt, but just slightly. Now we want to try compressing the seislet frame with a higher order transform for an even better compression. 
+"""
+
+# ╔═╡ a8f54265-00ef-4bb6-8b62-c7344db79c75
+
+
 # ╔═╡ 00000000-0000-0000-0000-000000000001
 PLUTO_PROJECT_TOML_CONTENTS = """
 [deps]
@@ -928,6 +1138,7 @@ NPZ = "15e1cf62-19b3-5cfa-8e77-841668bca605"
 Plots = "91a5bcdd-55d7-5caf-9e0b-520d859cae80"
 Polynomials = "f27b6e38-b328-58d1-80ce-0feddd5e7a45"
 Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
+Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
 
 [compat]
 FFTW = "~1.10.0"
@@ -942,7 +1153,7 @@ PLUTO_MANIFEST_TOML_CONTENTS = """
 
 julia_version = "1.12.6"
 manifest_format = "2.0"
-project_hash = "12a538d63ebb8156b357b6eb7fdd5cc65c6d6ce8"
+project_hash = "0a6752c301d0784bc17069ff83ab7500f91f5477"
 
 [[deps.AbstractFFTs]]
 deps = ["LinearAlgebra"]
@@ -1785,9 +1996,9 @@ version = "1.4.4"
 
 [[deps.Statistics]]
 deps = ["LinearAlgebra"]
-git-tree-sha1 = "ae3bb1eb3bba077cd276bc5cfc337cc65c3075c0"
+git-tree-sha1 = "e2b53ce13a53367e96601081e33d34746b571bad"
 uuid = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
-version = "1.11.1"
+version = "1.11.5"
 weakdeps = ["SparseArrays"]
 
     [deps.Statistics.extensions]
@@ -2247,9 +2458,11 @@ version = "1.13.0+0"
 # ╠═36541509-0702-478d-9b6b-c9eb680e3443
 # ╠═eb96edc0-d723-4844-9f63-1cb94cbd9e3a
 # ╠═c60cf054-b80c-4bd8-8e93-6af965acc5df
+# ╠═c69cd26d-06d1-49c9-8e7b-d76a4068d262
 # ╠═b67bbc8f-f105-48c1-aaca-a505e2085fa7
 # ╠═d1cf5ea2-d330-456d-8659-503f075d8bf9
 # ╠═c88ee0db-fa60-4d04-8a2a-59fe96d7e1d6
+# ╠═6568300e-818a-45f4-8465-c941e01a8b42
 # ╠═7fa751e0-ce6d-4648-97a1-6d5b7388f444
 # ╠═56674e96-5abf-4528-8b94-71f7df1125f3
 # ╠═b665d281-0b13-4c44-b340-42822f701c2d
@@ -2258,7 +2471,7 @@ version = "1.13.0+0"
 # ╟─1f63bd36-52ef-432f-807d-11211f7f6fa5
 # ╠═2d754a80-22fc-41c1-ae78-ba230f4efbfe
 # ╠═1b3a5fe9-397b-4eef-9507-de6c708cce77
-# ╟─7917fb82-c8e9-43fc-88d3-46548a5236dd
+# ╠═7917fb82-c8e9-43fc-88d3-46548a5236dd
 # ╠═d24f7bd3-54f2-4511-92d0-965b598f48ef
 # ╠═8c62791a-c2ea-49c4-a19c-785a77abc8cb
 # ╠═f1636129-ab35-4078-a028-1d1308373eac
@@ -2280,8 +2493,10 @@ version = "1.13.0+0"
 # ╠═e41bb6a6-d2bb-4a4e-807d-cfbec6bdcf91
 # ╠═dc944630-2939-47f2-8074-a3d0b5d8747a
 # ╠═8fdaaca6-745d-4487-a345-324afad1ae65
+# ╠═d5a8d406-b094-42f9-922c-a2864d8dde65
 # ╠═804be6e2-b267-4ca3-ab44-d498a2d81602
 # ╠═0b48f944-5b56-4bc2-8be6-8829367e5274
+# ╠═674d7f19-a15b-41ca-99f2-7e35ed467680
 # ╠═d8d39135-1484-4498-9296-0afee4b1c1f7
 # ╠═4b862af6-9804-41d8-9154-32348d3e20f2
 # ╠═6bc6b998-7e5a-49e3-875a-bcc10d1bcf68
@@ -2289,5 +2504,34 @@ version = "1.13.0+0"
 # ╠═defd0e71-c340-4dd2-8a5d-3ce54ad42d86
 # ╠═08c7ee99-348b-4b59-951d-c9477c615120
 # ╠═45287db0-c69c-42d5-92f4-2de4e2bb7c5a
+# ╟─7f1339b7-ae36-48b5-93e3-1a54a46b69ac
+# ╠═da767933-9d52-45c7-978e-65cf63b72740
+# ╠═0b870bac-c930-4e55-b4e4-3f2b4979876a
+# ╠═b5f878bd-3d62-44ab-8ae9-0a36cbf9f340
+# ╠═894aebdf-df73-422c-b6e3-ff5c0af40a37
+# ╠═c20d7360-59cb-4a2b-a7d9-a9605ef2684e
+# ╠═d9bc6298-8121-4162-bc58-fca310424574
+# ╟─3904dbd9-4d85-4778-a8ec-201c70ab06e1
+# ╠═a6e1b3a1-0f27-4126-9533-bb0781d609a6
+# ╠═0b79f1b2-7592-4210-8436-1a5b5e8506fe
+# ╠═0fd3427a-5323-4094-9ac2-1476f44c3d31
+# ╠═70c51a79-b32e-4190-a0f3-044c8e8232f8
+# ╠═1b64153d-33c8-4af4-8846-b3f3399ad6c0
+# ╠═ae30a127-9380-4545-8cab-81366c377adf
+# ╠═1ba6e283-59ba-4407-b9a0-bac67388995d
+# ╠═750eca68-51a2-421a-83db-743f9f06c590
+# ╠═de48b31c-ce83-41e0-a27b-5494eab2f87e
+# ╠═3ac3765c-4905-4613-a3a1-68670fcadfe7
+# ╠═2bda54b2-aed0-4c5e-b265-87eb7c98a110
+# ╠═807c1e72-6433-480c-a137-f1b39161d50a
+# ╠═527da96b-bb11-4c70-9b9c-5b40bf8555ba
+# ╠═627d3716-e0d8-4230-bdbb-ea23da38e18c
+# ╠═ea5d2b18-3771-4271-8b4f-45c39e2fac39
+# ╠═28406e72-55fd-4578-bd2d-8d2c7d3390cd
+# ╠═831ae7c3-4487-4515-9468-b3dc88dc1290
+# ╠═4e758163-50b6-42a8-a3ad-9071cf6078cb
+# ╠═8a7b4a55-283d-4aeb-b1f6-a0f16e348272
+# ╟─b737cb67-923d-41c3-9e42-23ccec6ee8ee
+# ╠═a8f54265-00ef-4bb6-8b62-c7344db79c75
 # ╟─00000000-0000-0000-0000-000000000001
 # ╟─00000000-0000-0000-0000-000000000002
